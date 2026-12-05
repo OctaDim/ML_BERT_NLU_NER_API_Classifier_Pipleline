@@ -1,15 +1,15 @@
-# Классификация фраз с BERT
+# Phrase classification with BERT
 
-[Русский](README.md) · [English](README_ENG.md) · [PDF (RU)](README.pdf) · [PDF (EN)](README_ENG.pdf)
+[Русский](README_RU.md) · [English](README.md) · [PDF (RU)](README.pdf) · [PDF (EN)](README_ENG.pdf)
 
-Клиент передаёт фразу и данные аккаунта в FastAPI и получает одну категорию для всей фразы. Категорию задаёт правило аккаунта или выбирает многоязычная модель BERT.
+A client sends a phrase and account details to FastAPI and receives one category for the whole phrase. An account rule can supply the category, or multilingual BERT can predict it.
 
-### Как сервис связан с источниками и хранилищами
+### How the service connects to its data sources
 
 ```mermaid
 flowchart TD
-    client["Клиент · JSON и файлы"]
-    cache["Локальный кэш BERT"]
+    client["Client · JSON and files"]
+    cache["Local BERT cache"]
     api["FastAPI · ClassifierBERT"]
     pg["PostgreSQL"]
     red["Redis"]
@@ -21,27 +21,27 @@ flowchart TD
     api --> disk
 ```
 
-| Компонент | Что проходит через соединение |
+| Component | Data exchanged |
 | --- | --- |
-| HTTP API | Фразы для прогноза, размеченные примеры для обучения и контрольные файлы. |
-| PostgreSQL / asyncpg | Аккаунты, наборы данных, категории, тексты, прямые правила и пути к версиям модели. |
-| Redis | Фоновые задачи записывают ход обучения и результаты проверки. API читает их по ключу. |
-| Локальный диск | Стартовые CSV и кэш предобученной модели служат входами. Обученные модели, обновлённые CSV и изображения матриц сохраняются на диске. |
+| HTTP API | Phrases for prediction, labeled examples for training, and uploaded evaluation files. |
+| PostgreSQL / asyncpg | Accounts, datasets, categories, phrases, direct rules, and paths to model versions. |
+| Redis | Background tasks record training progress and evaluation results. The API reads them by key. |
+| Local disk | Seed CSV files and cached pretrained weights are inputs. Trained models, updated CSV files, and matrix images are written to disk. |
 
-Навигация по PDF: прогноз → данные → обучение и оценка → карта проекта → запуск → пример работы с API. В текущем API единица разметки — фраза. Маршрут для выделения именованных сущностей в master отсутствует.
+PDF guide: prediction → data → training and evaluation → repository map → startup → API walkthrough. The labeling unit is a phrase. The master branch exposes no named-entity recognition endpoint.
 
 [main.py](main.py) · [configs/settings.py](configs/settings.py)
 
-## Путь одной фразы
+## How a phrase gets its category
 
-POST /bert/bert_predict_single_text/ принимает три вложенных объекта. Учётные данные API проверяются отдельно от аккаунта, которому принадлежат правила.
+POST /bert/bert_predict_single_text/ accepts three nested objects. API credentials are verified separately from the account used to look up rules.
 
 ```mermaid
 flowchart TD
-    q["Аккаунт + фраза"]
-    db["Поиск в direct_predict"]
-    hit["Есть правило · категория из БД"]
-    miss["Нет правила · BERT → argmax"]
+    q["Account + phrase"]
+    db["Look up direct_predict"]
+    hit["Match · category from SQL"]
+    miss["No match · BERT → argmax"]
     out["JSON · predicted_category"]
     q --> db
     db --> hit
@@ -50,7 +50,7 @@ flowchart TD
     miss --> out
 ```
 
-### Тело запроса · пример
+### Example request body
 
 ```json
 {
@@ -63,18 +63,18 @@ flowchart TD
     "account_username": "demo"
   },
   "predict_data": {
-    "text_phrase": "Хочу перенести запись"
+    "text_phrase": "I would like to reschedule"
   }
 }
 ```
 
-PostgreSQL ищет активную запись по account_id, account_username и direct_text. При нескольких совпадениях берётся самая новая. Если правила нет, токенизатор готовит тензоры, а модель выбирает индекс с максимальным логитом и возвращает имя категории. Пустая строка получает HTTP 406.
+PostgreSQL looks for an active row matching account_id, account_username, and direct_text. The newest match wins. On a miss, the tokenizer builds tensors and the model maps the highest-scoring logit to a category name. An empty string returns HTTP 406.
 
 [fast_api/app_predict_text/router_predict_single_text.py](fast_api/app_predict_text/router_predict_single_text.py) · [db_postgres/postgres_queries/qry_get_direct_category_by_text.py](db_postgres/postgres_queries/qry_get_direct_category_by_text.py)
 
-## Данные и связи таблиц
+## Data and table relationships
 
-Набор данных связывает исходные примеры с каталогами сохранённых моделей. На схеме стрелка ведёт от родительской таблицы к таблице с внешним ключом.
+A dataset connects training examples with saved model directories. Each arrow points from a parent table to the table that holds the foreign key.
 
 ```mermaid
 flowchart TD
@@ -91,32 +91,32 @@ flowchart TD
     cat --> text
 ```
 
-Правила direct_predict хранятся отдельно. Они связывают текст с готовой категорией в контексте аккаунта и действуют уже при следующем поиске активного правила.
+The separate direct_predict table maps a phrase to a category in the context of an account. An active rule can take effect on the next lookup.
 
-### Стартовый набор
+### Seed dataset
 
-| Файл | Как читать строку |
+| File | How to read a row |
 | --- | --- |
-| prod_labels_categories.csv | label → category. Числовому классу 0 соответствует «api initial category». |
-| prod_texts_labels.csv | text → label. Пример «api initial text» относится к классу 0. |
-| direct_categories_texts.csv | direct_text → direct_category. Поля аккаунта задают область правила. |
+| prod_labels_categories.csv | label → category. Numeric class 0 maps to “api initial category”. |
+| prod_texts_labels.csv | text → label. The example “api initial text” belongs to class 0. |
+| direct_categories_texts.csv | direct_text → direct_category. Account fields scope the rule. |
 
-В каждом из трёх CSV в master по одной строке данных. Для обучения различимым классам добавьте свои категории и размеченные фразы.
+Each of the three CSV files on master contains one data row. Supply categories and labeled phrases for the classes you want the model to distinguish.
 
 [ML_BERT_train_datasets/product_init_train_dataset](ML_BERT_train_datasets/product_init_train_dataset) · [db_postgres/postgres_models](db_postgres/postgres_models)
 
-## Обучение и оценка
+## Training and evaluation
 
-Обучение изменяет модель. Проверка прогоняет размеченный файл через тот же выбор между прямым правилом и моделью, что и обычный прогноз.
+Training updates the model. Evaluation sends a labeled file through the same rule lookup and model fallback used for ordinary predictions.
 
 ```mermaid
 flowchart TD
-    train["Примеры и категории"]
-    check["Контрольный файл"]
-    fit["Токенизация → AdamW"]
-    test["Эталон ↔ прогноз"]
-    weights["Каталог модели"]
-    log["Redis · статус и результат"]
+    train["Examples and categories"]
+    check["Evaluation file"]
+    fit["Tokenization → AdamW"]
+    test["Expected ↔ predicted"]
+    weights["Model directory"]
+    log["Redis · status and result"]
     train --> fit
     check --> test
     fit --> weights
@@ -124,21 +124,21 @@ flowchart TD
     test --> log
 ```
 
-| POST под /bert/ | Действие |
+| POST under /bert/ | Operation |
 | --- | --- |
-| bert_add_text_category_file/ | Загрузить размеченные фразы. Для одиночной пары используйте bert_add_text_category/. |
-| bert_train_model/ | Собрать датасет и поставить обучение в BackgroundTasks. По умолчанию save_model_after_train включает сохранение. |
-| bert_get_all_train_tasks_list/ | Прочитать состояния обучения. Параметры по умолчанию: batch 8, learning rate 0.00005, до 100 эпох. |
-| bert_checkset_test_model/ | Принять файл проверки и вернуть его имя и ключ Redis. Для подробного отчёта передайте исходное имя файла. |
-| bert_get_checkset_result/ | Прочитать результаты и построить матрицу. bert_get_confusion_matrix/ возвращает сохранённое изображение в JSON как PNG в base64. |
+| bert_add_text_category_file/ | Upload labeled phrases. For a single example use bert_add_text_category/. |
+| bert_train_model/ | Prepare the dataset and schedule training via BackgroundTasks. By default save_model_after_train enables saving. |
+| bert_get_all_train_tasks_list/ | Read training task states. Defaults are batch size 8, learning rate 0.00005, and up to 100 epochs. |
+| bert_checkset_test_model/ | Accept an evaluation file and return its name and Redis key. Request the detailed report using the uploaded filename. |
+| bert_get_checkset_result/ | Read results and build the confusion matrix. bert_get_confusion_matrix/ returns the saved PNG encoded as base64 in JSON. |
 
-Accuracy — округлённый процент совпадений с эталоном по всем строкам файла. Эта метрика учитывает прямые правила. В матрице строки соответствуют эталонным классам, столбцы — предсказанным.
+Accuracy is the rounded percentage of file rows whose predicted category matches the reference. It includes direct-rule matches. Matrix rows are expected classes and columns are predictions.
 
 [ML_BERT_classifier/class_bert.py](ML_BERT_classifier/class_bert.py) · [fast_api/app_checkset_model_test/func_checkset_model_test_background.py](fast_api/app_checkset_model_test/func_checkset_model_test_background.py)
 
-## Карта репозитория
+## Repository map
 
-От main.py можно проследить путь до обработчика запроса, класса модели и конкретного SQL-запроса. Стартовые данные находятся под контролем версий, рабочие версии создаются во время выполнения.
+Start at main.py to trace a request through its handler, model class, and SQL query. Seed data is versioned in Git. Working datasets and checkpoints are created at runtime.
 
 ```text
 .
@@ -157,34 +157,34 @@ Accuracy — округлённый процент совпадений с эт�
 └── requirements.txt
 ```
 
-### Что появляется в WORKING_DATA/
+### What appears under WORKING_DATA/
 
-| Каталог | Содержимое |
+| Directory | Contents |
 | --- | --- |
-| trained_product_bert_models/ | Сохранённые версии модели и токенизатора для последующей загрузки. |
-| updated_product_train_datasets/ | Обновлённые CSV с категориями, текстами и правилами. |
-| confusion_matrices_images/ | PNG, который строит обработчик результата проверки. |
-| last_saved_model_ini_file/ · last_saved_dataset_ini_file/ | Файлы с путями к последней модели и датасету. |
+| trained_product_bert_models/ | Saved model and tokenizer versions for later loading. |
+| updated_product_train_datasets/ | Updated CSV files for categories, phrases, and rules. |
+| confusion_matrices_images/ | PNG charts generated by the evaluation result handler. |
+| last_saved_model_ini_file/ · last_saved_dataset_ini_file/ | Files recording the last model and dataset paths. |
 
-Для разбора ответа API начните с каталога fast_api/app_predict_text/. Поведение модели определяет ML_BERT_classifier/class_bert.py, а выбор последней сохранённой версии при старте — ML_BERT_classifier/init_bert.py.
+To trace an API response, start in fast_api/app_predict_text/. ML_BERT_classifier/class_bert.py implements prediction, while ML_BERT_classifier/init_bert.py handles startup and restoration of a saved model.
 
 [ML_BERT_classifier/init_bert.py](ML_BERT_classifier/init_bert.py) · [fast_api](fast_api) · [utils_specific](utils_specific)
 
-## Первый запуск
+## First run
 
-Для запуска нужны работающие PostgreSQL и Redis, локальные INI-файлы и кэш базовой модели. main.py инициализирует таблицы и модель. Сами серверы баз данных запускаются отдельно.
+Provide running PostgreSQL and Redis services, local INI files, and a pretrained model cache. main.py initializes the tables and model. Start the database services separately.
 
-### 1   Конфигурация в корне репозитория
+### 1   Configuration in the repository root
 
-| Файл | Секция и обязательные параметры |
+| File | Section and required options |
 | --- | --- |
 | .configs_api.ini | API_unix_localhost_127_0_1_1_8000: API_HOST, API_PORT, API_USERNAME, API_PASSWORD. |
 | .configs_postgres.ini | Postgres_unix_localhost_127_0_1_1_8000: POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB_NAME, POSTGRES_USER, POSTGRES_PASSWORD. |
 | .configs_redis.ini | Redis_any_ip_prod_configs: REDIS_HOST, REDIS_PORT, REDIS_DATABASE, REDIS_PASSWORD. |
 
-Пример секций для локального Linux. Профиль зависит от адреса и платформы. Создайте базу PostgreSQL и разрешите пользователю создавать таблицы.
+These sections apply to local Linux. The profile depends on the address and platform. Create the PostgreSQL database and grant its user permission to create tables.
 
-### 2   Окружение и веса
+### 2   Environment and weights
 
 ```bash
 python3 -m venv .venv
@@ -192,7 +192,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-В Git нет весов модели. Первый запуск читает локальный кэш Hugging Face (local_files_only=True). Перед запуском заполните его командой ниже.
+Git contains no weights. Startup reads the Hugging Face cache with local_files_only=True. Populate the cache before starting the service.
 
 ```bash
 huggingface-cli download bert-base-multilingual-cased \
@@ -200,55 +200,55 @@ huggingface-cli download bert-base-multilingual-cased \
   --cache-dir ML_BERT_models/model_bert_init_pretrained
 ```
 
-### 3   Запуск и проверка
+### 3   Start and verify
 
 ```bash
 python main.py
 ```
 
-Откройте /docs на настроенных API_HOST и API_PORT. Отправьте запрос со страницы 2 и проверьте predicted_category.
+Open /docs on the configured API_HOST and API_PORT. Submit the request from page 2 and check predicted_category.
 
 [configs/settings.py](configs/settings.py) · [requirements.txt](requirements.txt)
 
-## Два файла для одного эксперимента
+## Two files for one experiment
 
-Пример различает два намерения: отменить запись (cancel) и перенести её (move). Сохраните блоки CSV в текущей папке под указанными именами. В контрольном файле используются другие фразы.
+This example distinguishes two intents: cancel an appointment (cancel) and reschedule it (move). Save the CSV blocks in your current directory under the names shown. The evaluation file uses different phrases.
 
 ### train.csv
 
 ```csv
 text,category
-отмените мою запись,cancel
-я не приду,cancel
-перенесите на пятницу,move
-можно на другое время,move
+cancel my appointment,cancel
+i will not be coming,cancel
+move my visit to friday,move
+can we change the time,move
 ```
 
 ### check.csv
 
 ```csv
 text,category
-прошу отменить визит,cancel
-снимите мою бронь,cancel
-запишите меня на завтра,move
-сегодня уже не успеваю,move
+please cancel the visit,cancel
+remove my booking,cancel
+book me for tomorrow instead,move
+i cannot make it today,move
 ```
 
-CSV для обоих запросов: UTF-8, разделитель — запятая, первая строка text,category без кавычек. Парсер пропускает первую строку, если в ней нет двойных кавычек. В каждой следующей строке нужны два непустых поля: фраза и имя категории. Парсер удаляет крайние пробелы и приводит оба поля к нижнему регистру.
+Both uploads use UTF-8 CSV with a comma delimiter and an unquoted text,category header. The parser skips the first row if it contains no double quotes. Each following row needs two nonempty fields: the phrase and the category name. The parser trims whitespace and lowercases both fields.
 
-| Формат загрузки | Как читается первая строка |
+| Upload format | How the first row is read |
 | --- | --- |
-| CSV · text/csv | Оставьте первую строку заголовком без кавычек, как в примере. |
-| XLSX / XLS | Начните с данных в первых двух ячейках первой строки. Чтение идёт без заголовка. |
-| TXT · text/plain | Начните с данных. Для простых фраз без запятых разделите поля запятой. |
+| CSV · text/csv | Use an unquoted header on the first line as shown above. |
+| XLSX / XLS | Put data in the first two cells on the first row. The reader uses no header. |
+| TXT · text/plain | Start with data. For simple phrases containing no commas, separate the fields with a comma. |
 
 [utils_common/class_file_validate_read.py](utils_common/class_file_validate_read.py)
 
-## Загрузка размеченных примеров
+## Upload labeled examples
 
-Загрузите train.csv и проверьте список пропущенных строк. Поле new categories показывает, какие категории появились при этой загрузке.
+Upload train.csv and inspect the list of skipped rows. The new categories field identifies categories added by this upload.
 
-### Клиент для следующих запросов
+### Client setup for the requests below
 
 ```python
 import os
@@ -271,9 +271,9 @@ def upload(route, name):
                     files={"upload_file": (name, f, "text/csv")})
 ```
 
-Выполняйте Python-блоки в одной сессии после запуска API. Укажите адрес своего сервиса в переменной BERT_API, включая /bert. Далее приведены сокращённые примеры ответов с иллюстративными значениями.
+Run the Python blocks in the same session after starting the API. Set BERT_API to your service URL including /bert. Response excerpts below use illustrative values.
 
-### 1   Загрузить train.csv · multipart/form-data
+### 1   Upload train.csv · multipart/form-data
 
 ```python
 added = upload("bert_add_text_category_file", "train.csv")
@@ -287,11 +287,11 @@ print(added["new categories"], added["empty error skipped rows"])
  "new categories": ["cancel", "move"], "empty error skipped rows": []}
 ```
 
-## Обучение и статус задачи
+## Train and monitor the job
 
-Запрос обучения читает датасет на сервере. Сохраните имя из ответа, чтобы найти свою задачу в списке и дождаться сохранения весов перед проверкой.
+The training request reads the dataset on the server. Keep the dataset name from the response so you can find your job in the list and wait for the weights to be saved before evaluation.
 
-### 2   Запустить обучение с сохранением · JSON
+### 2   Start training and save the model · JSON
 
 ```python
 started = post("bert_train_model", json={
@@ -308,16 +308,16 @@ dataset = started["dataset_name"]
  "current_status": "Model training started"}
 ```
 
-### 3   Проверить сохранение модели · JSON
+### 3   Check that the trained model was saved · JSON
 
 ```python
 tasks = post("bert_get_train_tasks_list", json=auth)["tasks_sorted_list"]
 print([t["train_status"] for t in tasks if t["dataset_name"] == dataset])
 ```
 
-Повторяйте последний запрос до статуса «Model training and saving completed» для вашего dataset_name. HTTP 202 подтверждает постановку задачи.
+Repeat the last request until your dataset_name shows “Model training and saving completed”. HTTP 202 acknowledges that the job has been scheduled.
 
-### HTTP 200 · завершённая задача
+### HTTP 200 · completed job
 
 ```json
 {"tasks_sorted_list": [{
@@ -327,11 +327,11 @@ print([t["train_status"] for t in tasks if t["dataset_name"] == dataset])
 
 [fast_api/app_bert_train_model/router_bert_train_model.py](fast_api/app_bert_train_model/router_bert_train_model.py) · [fast_api/app_get_all_train_tasks_list/router_all_train_tasks_list.py](fast_api/app_get_all_train_tasks_list/router_all_train_tasks_list.py)
 
-## Проверка на отложенных фразах
+## Evaluate held-out phrases
 
-После сохранения модели загрузите check.csv для того же аккаунта. Если для фразы есть активное прямое правило, оно тоже участвует в оценке. Уникальное имя контрольного файла позволит отличить этот запуск в Redis.
+After saving the model, upload check.csv for the same account. An active direct rule for a phrase also contributes to the evaluation. Use a distinct evaluation filename for each run to keep its Redis record separate.
 
-### 4   Начать проверку · multipart/form-data
+### 4   Start evaluation · multipart/form-data
 
 ```python
 accepted = upload("bert_checkset_test_model", "check.csv")
@@ -347,7 +347,7 @@ key = accepted["checkset_redis_name"]
  "checkset_redis_name": "test_checkset_check.csv"}
 ```
 
-### 5   Проверить статус · JSON
+### 5   Check evaluation status · JSON
 
 ```python
 runs = post("bert_get_all_checksets_result", json=auth)["checksets_results"]
@@ -355,9 +355,9 @@ print([r.get("checkset_complete_status") for r in runs.values()
        if r.get("checkset_redis_name") == key])
 ```
 
-Повторяйте запрос статуса, пока запись с вашим ключом не покажет complete. Затем запросите подробности по имени загруженного файла. Обработчик сам добавляет префикс Redis и строит PNG из построчных результатов.
+Repeat the status request until the record with your key shows complete. Then request details using the uploaded filename. The handler adds the Redis prefix internally and builds a PNG from the per-row results.
 
-### 6   Прочитать результат · JSON
+### 6   Read the result · JSON
 
 ```python
 report = post("bert_get_checkset_result", json={
@@ -376,27 +376,27 @@ print(result["accuracy"], report["conf_mtrx_filename"])
 
 [fast_api/app_get_checkset_result/router_get_checkset_result.py](fast_api/app_get_checkset_result/router_get_checkset_result.py)
 
-## Как читать матрицу ошибок
+## Read the confusion matrix
 
-Для четырёх строк check.csv рассмотрим иллюстративный результат. Фразы идут в порядке файла. Значения показывают, как перейти от построчных прогнозов к матрице и проценту совпадений.
+Consider an illustrative outcome for the four rows of check.csv, in file order. The predictions below show how per-row results become matrix counts and an accuracy percentage.
 
-| Фраза | Эталон → прогноз |
+| Phrase | Expected → predicted |
 | --- | --- |
-| прошу отменить визит | cancel → cancel |
-| снимите мою бронь | cancel → cancel |
-| запишите меня на завтра | move → move |
-| сегодня уже не успеваю | move → cancel |
+| please cancel the visit | cancel → cancel |
+| remove my booking | cancel → cancel |
+| book me for tomorrow instead | move → move |
+| i cannot make it today | move → cancel |
 
-### Число фраз · строки — эталон, столбцы — прогноз
+### Phrase counts · rows are expected, columns are predicted
 
-| Эталон / прогноз | cancel | move |
+| Expected / predicted | cancel | move |
 | --- | ---: | ---: |
 | cancel | 2 | 0 |
 | move | 1 | 1 |
 
-Одна фраза класса move попала в cancel. На диагонали три верных прогноза: (2 + 1) / 4 = 75%. При другом обучении или других правилах числа могут измениться.
+One move phrase landed in cancel. The diagonal contains three correct predictions, giving (2 + 1) / 4 = 75% accuracy. Different training runs or account rules can produce different counts.
 
-### 7   Получить PNG через API · HTTP 200
+### 7   Fetch the PNG via the API · HTTP 200
 
 ```python
 import base64
@@ -409,7 +409,7 @@ assert header == "data:image/png;base64"
 Path("check.png").write_bytes(base64.b64decode(payload, validate=True))
 ```
 
-### Фрагмент ответа · данные PNG сокращены
+### Response excerpt · PNG payload abbreviated
 
 ```json
 {"conf_mtrx_filename": "check.png",
