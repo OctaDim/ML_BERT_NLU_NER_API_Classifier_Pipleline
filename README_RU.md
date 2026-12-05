@@ -1,6 +1,6 @@
 # Классификация фраз с BERT
 
-[English](README_ENG.md) · [Русский](README_RU.md)
+[English](README_ENG.md) · [Русский](README_RU.md) · [English (PDF)](README_ENG.PDF) · [Русский (PDF)](README.PDF)
 
 Клиент передаёт фразу и данные аккаунта в FastAPI и получает одну категорию для всей фразы. Категорию задаёт правило аккаунта или выбирает многоязычная модель BERT.
 

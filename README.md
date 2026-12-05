@@ -1,6 +1,6 @@
 # Phrase classification with BERT
 
-[English](README_ENG.md) · [Русский](README_RU.md)
+[English](README_ENG.md) · [Русский](README_RU.md) · [English (PDF)](README_ENG.PDF) · [Русский (PDF)](README.PDF)
 
 A client sends a phrase and account details to FastAPI and receives one category for the whole phrase. An account rule can supply the category, or multilingual BERT can predict it.
 
