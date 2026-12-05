@@ -1,6 +1,6 @@
 # Phrase classification with BERT
 
-[English PDF](README_ENG.pdf) · [English text and code examples](README_ENG.md) · [Русский](README_RU.md) · [PDF на русском](README.pdf)
+[English](README_ENG.PDF) · [Русский](README.pdf)
 
 ![Page 1 of 11 — Phrase classification with BERT](docs/readme-eng/page-01.png)
 
