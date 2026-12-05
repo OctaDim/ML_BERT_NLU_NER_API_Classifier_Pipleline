@@ -28,7 +28,7 @@ flowchart TD
 | Redis | Фоновые задачи записывают ход обучения и результаты проверки. API читает их по ключу. |
 | Локальный диск | Стартовые CSV и кэш предобученной модели служат входами. Обученные модели, обновлённые CSV и изображения матриц сохраняются на диске. |
 
-Навигация по PDF: прогноз → данные → обучение и оценка → карта проекта → запуск. В текущем API единица разметки — фраза. Маршрут для выделения именованных сущностей в master отсутствует.
+Навигация по PDF: прогноз → данные → обучение и оценка → карта проекта → запуск → пример работы с API. В текущем API единица разметки — фраза. Маршрут для выделения именованных сущностей в master отсутствует.
 
 [main.py](main.py) · [configs/settings.py](configs/settings.py)
 
@@ -129,7 +129,7 @@ flowchart TD
 | bert_add_text_category_file/ | Загрузить размеченные фразы. Для одиночной пары используйте bert_add_text_category/. |
 | bert_train_model/ | Собрать датасет и поставить обучение в BackgroundTasks. По умолчанию save_model_after_train включает сохранение. |
 | bert_get_all_train_tasks_list/ | Прочитать состояния обучения. Параметры по умолчанию: batch 8, learning rate 0.00005, до 100 эпох. |
-| bert_checkset_test_model/ | Принять файл проверки и вернуть имя ключа checkset_redis_name для результата. |
+| bert_checkset_test_model/ | Принять файл проверки и вернуть его имя и ключ Redis. Для подробного отчёта передайте исходное имя файла. |
 | bert_get_checkset_result/ | Прочитать результаты и построить матрицу. bert_get_confusion_matrix/ возвращает сохранённое изображение в JSON как PNG в base64. |
 
 Accuracy — округлённый процент совпадений с эталоном по всем строкам файла. Эта метрика учитывает прямые правила. В матрице строки соответствуют эталонным классам, столбцы — предсказанным.
@@ -209,3 +209,211 @@ python main.py
 Откройте /docs на настроенных API_HOST и API_PORT. Отправьте запрос со страницы 2 и проверьте predicted_category.
 
 [configs/settings.py](configs/settings.py) · [requirements.txt](requirements.txt)
+
+## Два файла для одного эксперимента
+
+Пример различает два намерения: отменить запись (cancel) и перенести её (move). Сохраните блоки CSV в текущей папке под указанными именами. В контрольном файле используются другие фразы.
+
+### train.csv
+
+```csv
+text,category
+отмените мою запись,cancel
+я не приду,cancel
+перенесите на пятницу,move
+можно на другое время,move
+```
+
+### check.csv
+
+```csv
+text,category
+прошу отменить визит,cancel
+снимите мою бронь,cancel
+запишите меня на завтра,move
+сегодня уже не успеваю,move
+```
+
+CSV для обоих запросов: UTF-8, разделитель — запятая, первая строка text,category без кавычек. Парсер пропускает первую строку, если в ней нет двойных кавычек. В каждой следующей строке нужны два непустых поля: фраза и имя категории. Парсер удаляет крайние пробелы и приводит оба поля к нижнему регистру.
+
+| Формат загрузки | Как читается первая строка |
+| --- | --- |
+| CSV · text/csv | Оставьте первую строку заголовком без кавычек, как в примере. |
+| XLSX / XLS | Начните с данных в первых двух ячейках первой строки. Чтение идёт без заголовка. |
+| TXT · text/plain | Начните с данных. Для простых фраз без запятых разделите поля запятой. |
+
+[utils_common/class_file_validate_read.py](utils_common/class_file_validate_read.py)
+
+## Загрузка размеченных примеров
+
+Загрузите train.csv и проверьте список пропущенных строк. Поле new categories показывает, какие категории появились при этой загрузке.
+
+### Клиент для следующих запросов
+
+```python
+import os
+from getpass import getpass
+from pathlib import Path
+import requests
+
+base = os.getenv("BERT_API", "http://127.0.0.1:8000/bert").rstrip("/")
+auth = {"username": input("API username: "), "password": getpass()}
+account = {"account_id": "demo", "account_username": "demo"}
+
+def post(route, **kwargs):
+    r = requests.post(f"{base}/{route}/", timeout=300, **kwargs)
+    r.raise_for_status()
+    return r.json()
+
+def upload(route, name):
+    with open(name, "rb") as f:
+        return post(route, data={**auth, **account},
+                    files={"upload_file": (name, f, "text/csv")})
+```
+
+Выполняйте Python-блоки в одной сессии после запуска API. Укажите адрес своего сервиса в переменной BERT_API, включая /bert. Далее приведены сокращённые примеры ответов с иллюстративными значениями.
+
+### 1   Загрузить train.csv · multipart/form-data
+
+```python
+added = upload("bert_add_text_category_file", "train.csv")
+print(added["new categories"], added["empty error skipped rows"])
+```
+
+### HTTP 200
+
+```json
+{"message": "BERT text-category csv added [OK]",
+ "new categories": ["cancel", "move"], "empty error skipped rows": []}
+```
+
+## Обучение и статус задачи
+
+Запрос обучения читает датасет на сервере. Сохраните имя из ответа, чтобы найти свою задачу в списке и дождаться сохранения весов перед проверкой.
+
+### 2   Запустить обучение с сохранением · JSON
+
+```python
+started = post("bert_train_model", json={
+    "auth_data": auth, "account_data": account,
+    "train_model_data": {"save_model_after_train": True}})
+dataset = started["dataset_name"]
+```
+
+### HTTP 202
+
+```json
+{"message": "BERT model training start [OK]",
+ "dataset_name": "updated_dataset_01_12_2026_10_00_00_000000-12345",
+ "current_status": "Model training started"}
+```
+
+### 3   Проверить сохранение модели · JSON
+
+```python
+tasks = post("bert_get_train_tasks_list", json=auth)["tasks_sorted_list"]
+print([t["train_status"] for t in tasks if t["dataset_name"] == dataset])
+```
+
+Повторяйте последний запрос до статуса «Model training and saving completed» для вашего dataset_name. HTTP 202 подтверждает постановку задачи.
+
+### HTTP 200 · завершённая задача
+
+```json
+{"tasks_sorted_list": [{
+  "dataset_name": "updated_dataset_01_12_2026_10_00_00_000000-12345",
+  "train_status": "Model training and saving completed"}]}
+```
+
+[fast_api/app_bert_train_model/router_bert_train_model.py](fast_api/app_bert_train_model/router_bert_train_model.py) · [fast_api/app_get_all_train_tasks_list/router_all_train_tasks_list.py](fast_api/app_get_all_train_tasks_list/router_all_train_tasks_list.py)
+
+## Проверка на отложенных фразах
+
+После сохранения модели загрузите check.csv для того же аккаунта. Если для фразы есть активное прямое правило, оно тоже участвует в оценке. Уникальное имя контрольного файла позволит отличить этот запуск в Redis.
+
+### 4   Начать проверку · multipart/form-data
+
+```python
+accepted = upload("bert_checkset_test_model", "check.csv")
+filename = accepted["checkset_file_name"]
+key = accepted["checkset_redis_name"]
+```
+
+### HTTP 202
+
+```json
+{"message": "BERT model check-set testing start [OK]",
+ "checkset_file_name": "check.csv",
+ "checkset_redis_name": "test_checkset_check.csv"}
+```
+
+### 5   Проверить статус · JSON
+
+```python
+runs = post("bert_get_all_checksets_result", json=auth)["checksets_results"]
+print([r.get("checkset_complete_status") for r in runs.values()
+       if r.get("checkset_redis_name") == key])
+```
+
+Повторяйте запрос статуса, пока запись с вашим ключом не покажет complete. Затем запросите подробности по имени загруженного файла. Обработчик сам добавляет префикс Redis и строит PNG из построчных результатов.
+
+### 6   Прочитать результат · JSON
+
+```python
+report = post("bert_get_checkset_result", json={
+    "auth_data": auth, "checkset_data": {"checkset_filename": filename}})
+result = report["checkset_result"]
+print(result["accuracy"], report["conf_mtrx_filename"])
+```
+
+### HTTP 200
+
+```json
+{"checkset_result": {"checkset_complete_status": "complete",
+ "all_texts_total": "4", "right_categories_total": "3", "accuracy": "75"},
+ "conf_mtrx_filename": "check.png"}
+```
+
+[fast_api/app_get_checkset_result/router_get_checkset_result.py](fast_api/app_get_checkset_result/router_get_checkset_result.py)
+
+## Как читать матрицу ошибок
+
+Для четырёх строк check.csv рассмотрим иллюстративный результат. Фразы идут в порядке файла. Значения показывают, как перейти от построчных прогнозов к матрице и проценту совпадений.
+
+| Фраза | Эталон → прогноз |
+| --- | --- |
+| прошу отменить визит | cancel → cancel |
+| снимите мою бронь | cancel → cancel |
+| запишите меня на завтра | move → move |
+| сегодня уже не успеваю | move → cancel |
+
+### Число фраз · строки — эталон, столбцы — прогноз
+
+| Эталон / прогноз | cancel | move |
+| --- | ---: | ---: |
+| cancel | 2 | 0 |
+| move | 1 | 1 |
+
+Одна фраза класса move попала в cancel. На диагонали три верных прогноза: (2 + 1) / 4 = 75%. При другом обучении или других правилах числа могут измениться.
+
+### 7   Получить PNG через API · HTTP 200
+
+```python
+import base64
+
+image = post("bert_get_confusion_matrix", json={
+    "auth_data": auth,
+    "conf_mtrx_data": {"conf_mtrx_filename": report["conf_mtrx_filename"]}})
+header, payload = image["img_base64_content"].split(",", 1)
+assert header == "data:image/png;base64"
+Path("check.png").write_bytes(base64.b64decode(payload, validate=True))
+```
+
+### Фрагмент ответа · данные PNG сокращены
+
+```json
+{"conf_mtrx_filename": "check.png",
+ "img_base64_content": "data:image/png;base64,iVBORw0KGgo…"}
+```
+
+[fast_api/app_get_confusion_matrix/router_get_confusion_matrix.py](fast_api/app_get_confusion_matrix/router_get_confusion_matrix.py)

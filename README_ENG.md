@@ -28,7 +28,7 @@ flowchart TD
 | Redis | Background tasks record training progress and evaluation results. The API reads them by key. |
 | Local disk | Seed CSV files and cached pretrained weights are inputs. Trained models, updated CSV files, and matrix images are written to disk. |
 
-PDF guide: prediction → data → training and evaluation → repository map → startup. The labeling unit is a phrase. The master branch exposes no named-entity recognition endpoint.
+PDF guide: prediction → data → training and evaluation → repository map → startup → API walkthrough. The labeling unit is a phrase. The master branch exposes no named-entity recognition endpoint.
 
 [main.py](main.py) · [configs/settings.py](configs/settings.py)
 
@@ -129,7 +129,7 @@ flowchart TD
 | bert_add_text_category_file/ | Upload labeled phrases. For a single example use bert_add_text_category/. |
 | bert_train_model/ | Prepare the dataset and schedule training via BackgroundTasks. By default save_model_after_train enables saving. |
 | bert_get_all_train_tasks_list/ | Read training task states. Defaults are batch size 8, learning rate 0.00005, and up to 100 epochs. |
-| bert_checkset_test_model/ | Accept an evaluation file and return a checkset_redis_name for result lookup. |
+| bert_checkset_test_model/ | Accept an evaluation file and return its name and Redis key. Request the detailed report using the uploaded filename. |
 | bert_get_checkset_result/ | Read results and build the confusion matrix. bert_get_confusion_matrix/ returns the saved PNG encoded as base64 in JSON. |
 
 Accuracy is the rounded percentage of file rows whose predicted category matches the reference. It includes direct-rule matches. Matrix rows are expected classes and columns are predictions.
@@ -209,3 +209,211 @@ python main.py
 Open /docs on the configured API_HOST and API_PORT. Submit the request from page 2 and check predicted_category.
 
 [configs/settings.py](configs/settings.py) · [requirements.txt](requirements.txt)
+
+## Two files for one experiment
+
+This example distinguishes two intents: cancel an appointment (cancel) and reschedule it (move). Save the CSV blocks in your current directory under the names shown. The evaluation file uses different phrases.
+
+### train.csv
+
+```csv
+text,category
+cancel my appointment,cancel
+i will not be coming,cancel
+move my visit to friday,move
+can we change the time,move
+```
+
+### check.csv
+
+```csv
+text,category
+please cancel the visit,cancel
+remove my booking,cancel
+book me for tomorrow instead,move
+i cannot make it today,move
+```
+
+Both uploads use UTF-8 CSV with a comma delimiter and an unquoted text,category header. The parser skips the first row if it contains no double quotes. Each following row needs two nonempty fields: the phrase and the category name. The parser trims whitespace and lowercases both fields.
+
+| Upload format | How the first row is read |
+| --- | --- |
+| CSV · text/csv | Use an unquoted header on the first line as shown above. |
+| XLSX / XLS | Put data in the first two cells on the first row. The reader uses no header. |
+| TXT · text/plain | Start with data. For simple phrases containing no commas, separate the fields with a comma. |
+
+[utils_common/class_file_validate_read.py](utils_common/class_file_validate_read.py)
+
+## Upload labeled examples
+
+Upload train.csv and inspect the list of skipped rows. The new categories field identifies categories added by this upload.
+
+### Client setup for the requests below
+
+```python
+import os
+from getpass import getpass
+from pathlib import Path
+import requests
+
+base = os.getenv("BERT_API", "http://127.0.0.1:8000/bert").rstrip("/")
+auth = {"username": input("API username: "), "password": getpass()}
+account = {"account_id": "demo", "account_username": "demo"}
+
+def post(route, **kwargs):
+    r = requests.post(f"{base}/{route}/", timeout=300, **kwargs)
+    r.raise_for_status()
+    return r.json()
+
+def upload(route, name):
+    with open(name, "rb") as f:
+        return post(route, data={**auth, **account},
+                    files={"upload_file": (name, f, "text/csv")})
+```
+
+Run the Python blocks in the same session after starting the API. Set BERT_API to your service URL including /bert. Response excerpts below use illustrative values.
+
+### 1   Upload train.csv · multipart/form-data
+
+```python
+added = upload("bert_add_text_category_file", "train.csv")
+print(added["new categories"], added["empty error skipped rows"])
+```
+
+### HTTP 200
+
+```json
+{"message": "BERT text-category csv added [OK]",
+ "new categories": ["cancel", "move"], "empty error skipped rows": []}
+```
+
+## Train and monitor the job
+
+The training request reads the dataset on the server. Keep the dataset name from the response so you can find your job in the list and wait for the weights to be saved before evaluation.
+
+### 2   Start training and save the model · JSON
+
+```python
+started = post("bert_train_model", json={
+    "auth_data": auth, "account_data": account,
+    "train_model_data": {"save_model_after_train": True}})
+dataset = started["dataset_name"]
+```
+
+### HTTP 202
+
+```json
+{"message": "BERT model training start [OK]",
+ "dataset_name": "updated_dataset_01_12_2026_10_00_00_000000-12345",
+ "current_status": "Model training started"}
+```
+
+### 3   Check that the trained model was saved · JSON
+
+```python
+tasks = post("bert_get_train_tasks_list", json=auth)["tasks_sorted_list"]
+print([t["train_status"] for t in tasks if t["dataset_name"] == dataset])
+```
+
+Repeat the last request until your dataset_name shows “Model training and saving completed”. HTTP 202 acknowledges that the job has been scheduled.
+
+### HTTP 200 · completed job
+
+```json
+{"tasks_sorted_list": [{
+  "dataset_name": "updated_dataset_01_12_2026_10_00_00_000000-12345",
+  "train_status": "Model training and saving completed"}]}
+```
+
+[fast_api/app_bert_train_model/router_bert_train_model.py](fast_api/app_bert_train_model/router_bert_train_model.py) · [fast_api/app_get_all_train_tasks_list/router_all_train_tasks_list.py](fast_api/app_get_all_train_tasks_list/router_all_train_tasks_list.py)
+
+## Evaluate held-out phrases
+
+After saving the model, upload check.csv for the same account. An active direct rule for a phrase also contributes to the evaluation. Use a distinct evaluation filename for each run to keep its Redis record separate.
+
+### 4   Start evaluation · multipart/form-data
+
+```python
+accepted = upload("bert_checkset_test_model", "check.csv")
+filename = accepted["checkset_file_name"]
+key = accepted["checkset_redis_name"]
+```
+
+### HTTP 202
+
+```json
+{"message": "BERT model check-set testing start [OK]",
+ "checkset_file_name": "check.csv",
+ "checkset_redis_name": "test_checkset_check.csv"}
+```
+
+### 5   Check evaluation status · JSON
+
+```python
+runs = post("bert_get_all_checksets_result", json=auth)["checksets_results"]
+print([r.get("checkset_complete_status") for r in runs.values()
+       if r.get("checkset_redis_name") == key])
+```
+
+Repeat the status request until the record with your key shows complete. Then request details using the uploaded filename. The handler adds the Redis prefix internally and builds a PNG from the per-row results.
+
+### 6   Read the result · JSON
+
+```python
+report = post("bert_get_checkset_result", json={
+    "auth_data": auth, "checkset_data": {"checkset_filename": filename}})
+result = report["checkset_result"]
+print(result["accuracy"], report["conf_mtrx_filename"])
+```
+
+### HTTP 200
+
+```json
+{"checkset_result": {"checkset_complete_status": "complete",
+ "all_texts_total": "4", "right_categories_total": "3", "accuracy": "75"},
+ "conf_mtrx_filename": "check.png"}
+```
+
+[fast_api/app_get_checkset_result/router_get_checkset_result.py](fast_api/app_get_checkset_result/router_get_checkset_result.py)
+
+## Read the confusion matrix
+
+Consider an illustrative outcome for the four rows of check.csv, in file order. The predictions below show how per-row results become matrix counts and an accuracy percentage.
+
+| Phrase | Expected → predicted |
+| --- | --- |
+| please cancel the visit | cancel → cancel |
+| remove my booking | cancel → cancel |
+| book me for tomorrow instead | move → move |
+| i cannot make it today | move → cancel |
+
+### Phrase counts · rows are expected, columns are predicted
+
+| Expected / predicted | cancel | move |
+| --- | ---: | ---: |
+| cancel | 2 | 0 |
+| move | 1 | 1 |
+
+One move phrase landed in cancel. The diagonal contains three correct predictions, giving (2 + 1) / 4 = 75% accuracy. Different training runs or account rules can produce different counts.
+
+### 7   Fetch the PNG via the API · HTTP 200
+
+```python
+import base64
+
+image = post("bert_get_confusion_matrix", json={
+    "auth_data": auth,
+    "conf_mtrx_data": {"conf_mtrx_filename": report["conf_mtrx_filename"]}})
+header, payload = image["img_base64_content"].split(",", 1)
+assert header == "data:image/png;base64"
+Path("check.png").write_bytes(base64.b64decode(payload, validate=True))
+```
+
+### Response excerpt · PNG payload abbreviated
+
+```json
+{"conf_mtrx_filename": "check.png",
+ "img_base64_content": "data:image/png;base64,iVBORw0KGgo…"}
+```
+
+[fast_api/app_get_confusion_matrix/router_get_confusion_matrix.py](fast_api/app_get_confusion_matrix/router_get_confusion_matrix.py)
